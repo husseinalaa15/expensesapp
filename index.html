@@ -198,6 +198,8 @@ function load(){
   s.settings.week=Object.assign({cash:1500,food:1000,delivery:1200,shopping:700},s.settings.week||{});
   // one-time fix: remove the three entries that were replaced on 20 Dec
   if(!s.fix1){const gone={evwagg90o0q:1,dkzvmuu0o0q:1,xls28da0o0q:1};if(Array.isArray(s.items))s.items=s.items.filter(i=>!gone[i.id]);s.fix1=1}
+  // one-time fix: the unexplained 4,005 on 2 Dec was 4,000 to family (+ fee); the other 3,000 came from cash already counted
+  if(!s.fix2&&Array.isArray(s.items)){s.items.forEach(i=>{if(i.amount===4005&&/^Not in your SMS \(check/.test(i.name||'')){i.cat='family';i.name='Family (4,000 of December\u2019s 7,000) + fee'}});s.items=s.items.filter(i=>!(i.src==='tick'&&i.cat==='family'&&i.date>='2026-12-01'&&i.date<='2026-12-31'));s.fix2=1}
   ['items','balances','off'].forEach(k=>{if(!Array.isArray(s[k]))s[k]=[]});
   ['moved','famPaid'].forEach(k=>{if(!s[k]||typeof s[k]!=='object')s[k]={}});
   if(!s.settings.saveFrom){state=s;const p=periodOf(today());s.settings.saveFrom=diffDays(today(),p.start)>3?p.next:p.start}
