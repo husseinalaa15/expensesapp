@@ -226,28 +226,39 @@ function itemsIn(p,upto){
   const to=upto||p.end;
   return state.items.filter(i=>i.date>=p.start&&i.date<=to).concat(autoCommute(p.start,to<today()?to:today()));
 }
+// Everything stays in one AAIB account, so spending = how much the balance drops.
+function limitFor(p){const st=state.settings;return st.salary-(p.start>=st.saveFrom?st.save:0)}
+const sumI=L=>L.reduce((a,i)=>a+i.amount,0);
+function spentIn(p,upto){
+  const t=upto&&upto<p.end?upto:(p.end<today()?p.end:today());
+  const logged=(from,to)=>from>to?0:sumI(state.items.filter(i=>i.date>=from&&i.date<=to));
+  const checks=state.balances.filter(b=>b.date>=p.start&&b.date<=t).sort((a,b)=>a.date<b.date?-1:a.date>b.date?1:(a.t||0)-(b.t||0));
+  if(!checks.length)return {amt:logged(p.start,t)+sumI(autoCommute(p.start,t)),how:'logged'};
+  const base=checks.find(c=>c.start)||checks[0];
+  const later=checks.filter(c=>c.date>base.date||(c.date===base.date&&(c.t||0)>=(base.t||0)));
+  const latest=later[later.length-1];
+  const before=logged(p.start,addDays(base.date,-1));
+  const after=logged(addDays(latest.date,1),t);
+  return {amt:before+(base.amount-latest.amount)+after,how:'balance',base,latest};
+}
 function lastBalance(){return [...state.balances].sort((a,b)=>a.date<b.date?1:a.date>b.date?-1:(b.t||0)-(a.t||0))[0]||null}
 function plan(p){
   const st=state.settings,wd=workdaysBetween(p.start,p.end);
-  const commute=wd*st.commute,budget=st.salary-st.save-st.family-commute;
-  return {wd,commute,budget,daily:budget/p.days};
+  const commute=wd*st.commute,limit=limitFor(p),budget=limit-st.family-commute;
+  return {wd,commute,limit,budget,daily:budget/p.days};
 }
+function famDone(p){return !!state.famPaid[p.start]||state.items.some(i=>i.cat==='family'&&/monthly/i.test(i.name||'')&&i.date>=p.start&&i.date<=p.end)}
 function status(){
   const t=today(),p=periodOf(t),st=state.settings,pl=plan(p),b=lastBalance();
   const daysLeft=diffDays(p.next,t);
-  if(!b)return {p,pl,daysLeft,none:true};
-  const mv=state.moved[p.start],fp=state.famPaid[p.start];
-  const saving=p.start>=st.saveFrom;
-  const reserveSave=saving&&(!mv||(b.date<mv))?st.save:0;
-  const reserveFam=(!fp||(b.date<fp))?st.family:0;
+  const sp=spentIn(p);
+  const reserveFam=famDone(p)?0:st.family;
   const futureCommute=workdaysBetween(addDays(t,1),p.end)*st.commute;
-  const loggedSince=state.items.filter(i=>i.date>b.date&&i.date<=t&&i.cat!=='family').reduce((a,i)=>a+i.amount,0);
-  const left=b.amount-st.keep-reserveSave-reserveFam-futureCommute-loggedSince;
+  const left=pl.limit-sp.amt-reserveFam-futureCommute;
   const safe=left/Math.max(1,daysLeft);
   const ratio=pl.daily>0?safe/pl.daily:1;
   const lvl=left<0?'bad':ratio>=1?'ok':ratio>=.6?'mid':'bad';
-  const age=diffDays(t,b.date);
-  return {p,pl,daysLeft,b,left,safe,lvl,reserveSave,reserveFam,futureCommute,loggedSince,age};
+  return {p,pl,daysLeft,b,spent:sp.amt,how:sp.how,left,safe,lvl,reserveFam,futureCommute,age:b?diffDays(t,b.date):null,none:!b};
 }
 
 /* ---------- weekly plan (Sun to Sat) ---------- */
@@ -297,27 +308,29 @@ function vHome(){
   const t=today(),S=status(),st=state.settings,p=S.p;
   let h=header(fmtDate(t)+' · payday '+fmtShort(p.next),'Expenses');
   // spent so far (always visible)
-  const mItems=itemsIn(p,t),mSpent=mItems.reduce((a,i)=>a+i.amount,0);
+  const mSpent=S.spent;
   const wk=weekOf(t),wSpent=state.items.filter(i=>i.date>=wk.start&&i.date<=wk.end).reduce((a,i)=>a+i.amount,0)+autoCommute(wk.start,t).reduce((a,i)=>a+i.amount,0);
   h+=`<button class="card" data-tab="month" style="text-align:left;cursor:pointer"><div class="row between"><h3>Spent so far</h3><span class="sub">See where it went ›</span></div><div class="row" style="gap:24px"><div><div style="font:700 34px/1 var(--display)" class="num">${egp(mSpent)}</div><span class="sub">This month (since ${esc(fmtShort(p.start))})</span></div><div><div style="font:700 34px/1 var(--display)" class="num">${egp(wSpent)}</div><span class="sub">This week (since ${esc(fmtShort(wk.start))})</span></div></div></button>`;
   // hero
-  if(S.none){
-    h+=`<div class="card hero"><div class="eyebrow">Start here</div><p style="font:700 28px/1.1 var(--display)">What's in your AAIB account right now?</p><p class="note">One number, from your bank app. The app works out the rest. Do it again every Thursday night.</p><button class="btn light" data-act="balance">Enter balance</button></div>`;
-  }else{
-    const label={ok:'On track',mid:'Tight, slow down a bit',bad:S.left<0?'Over budget':'Too fast'}[S.lvl];
+  {
+    const label={ok:'On track',mid:'Tight, slow down a bit',bad:S.left<0?'Over the limit':'Too fast'}[S.lvl];
+    const pct=Math.min(100,S.spent/S.pl.limit*100);
     h+=`<div class="card hero"><div class="row between"><div class="eyebrow">Safe to spend until ${esc(fmtShort(p.next))}</div><span class="pill ${S.lvl}">${label}</span></div>
       <div class="big num">${egp(Math.max(0,S.left))}<small>EGP</small></div>
+      <div class="meter${S.left<0?' over':''}"><i style="width:${pct}%"></i></div>
+      <p class="note">Spent <b class="num">${egp(S.spent)}</b> of your <b class="num">${egp(S.pl.limit)}</b> limit this month${p.start>=st.saveFrom?' (salary minus '+egp(st.save)+' you keep)':' (warm-up month, saving starts '+esc(fmtShort(st.saveFrom))+')'}.</p>
       <div class="hstats"><div><span>Per day</span><b class="num">${egp(Math.max(0,S.safe))}</b></div><div><span>Plan per day</span><b class="num">${egp(S.pl.daily)}</b></div><div><span>Days left</span><b class="num">${S.daysLeft}</b></div></div>
-      <p class="note">Already kept aside: ${S.reserveSave?egp(S.reserveSave)+' savings, ':''}${S.reserveFam?egp(S.reserveFam)+' family, ':''}${egp(S.futureCommute)} commute for the workdays left${st.keep?', '+egp(st.keep)+' savings kept in this account':''}.${S.loggedSince?' Minus '+egp(S.loggedSince)+' you logged since the check.':''}</p>
-      <div class="row between"><span class="note">Balance ${egp(S.b.amount)} · checked ${S.age===0?'today':S.age===1?'yesterday':S.age+' days ago'}</span><button class="btn light sm" data-act="balance">Update balance</button></div></div>`;
-    if(S.age>=7)h+=`<div class="card" style="border-color:var(--amber)"><p class="sub"><b>It's been ${S.age} days since your last balance check.</b> Open your AAIB app and tap Update balance. It takes 10 seconds.</p></div>`;
+      <p class="note">Kept aside: ${S.reserveFam?egp(S.reserveFam)+' family, ':''}${egp(S.futureCommute)} commute for the workdays left.</p>
+      <div class="row between"><span class="note">${S.b?'Balance '+egp(S.b.amount)+' · checked '+(S.age===0?'today':S.age===1?'yesterday':S.age+' days ago'):'No balance check yet'}</span><button class="btn light sm" data-act="balance">Update balance</button></div></div>`;
+    if(S.none)h+=`<div class="card" style="border-color:var(--amber)"><p class="sub"><b>Enter your AAIB balance once now.</b> From then on the app tracks how much it drops, so you see your real spending without logging. Old savings in the account don't matter.</p></div>`;
+    else if(S.age>=7)h+=`<div class="card" style="border-color:var(--amber)"><p class="sub"><b>It's been ${S.age} days since your last balance check.</b> Open your AAIB app and tap Update balance. It takes 10 seconds.</p></div>`;
   }
   // payday tasks
-  const sinceStart=diffDays(t,p.start);
-  if(sinceStart<=7||(p.start>=st.saveFrom&&!state.moved[p.start])||!state.famPaid[p.start]){
+  const sinceStart=diffDays(t,p.start),hasStart=state.balances.some(x=>x.start&&x.date>=p.start&&x.date<=p.end);
+  if((!hasStart&&sinceStart<=5)||!famDone(p)){
     h+=`<div class="card"><h3>This month's first moves</h3><div>
-      ${p.start>=st.saveFrom?`<div class="task"><div class="what"><b>Move ${egp(st.save)} to savings</b><span>${state.moved[p.start]?'Done '+fmtShort(state.moved[p.start])+'. Pay yourself first.':'Into a separate AAIB account or certificate, so you can not spend it by accident.'}</span></div><button class="tick ${state.moved[p.start]?'on':''}" data-act="moved" aria-pressed="${!!state.moved[p.start]}" aria-label="Savings moved">✓</button></div>`:`<div class="task"><div class="what"><b>Saving ${egp(st.save)} starts on payday, ${esc(fmtShort(st.saveFrom))}</b><span>This month is a warm-up: just keep what's left. Whatever remains on ${esc(fmtShort(p.end))} is already saved.</span></div></div>`}
-      <div class="task"><div class="what"><b>Family ${egp(st.family)}</b><span>${state.famPaid[p.start]?'Done '+fmtShort(state.famPaid[p.start])+'.':'Your monthly transfer. Tick it when it is sent.'}</span></div><button class="tick ${state.famPaid[p.start]?'on':''}" data-act="fam" aria-pressed="${!!state.famPaid[p.start]}" aria-label="Family paid">✓</button></div>
+      ${!hasStart&&sinceStart<=5?`<div class="task"><div class="what"><b>Salary in? Enter your balance</b><span>This is the starting point. Everything the balance drops from here is this month's spending.</span></div><button class="btn sm" data-act="startBal">Enter</button></div>`:''}
+      ${!famDone(p)?`<div class="task"><div class="what"><b>Family ${egp(st.family)}</b><span>Tick it when this month's transfer is sent.</span></div><button class="tick" data-act="fam" aria-pressed="false" aria-label="Family paid">✓</button></div>`:''}
     </div></div>`;
   }
   h+=weekCard();
@@ -343,10 +356,10 @@ function vMonth(){
   const leakCats=['delivery','workfood','fun','shopping'];
   const topLeak=cats.find(c=>leakCats.indexOf(c)!==-1);
   let h=`<header class="top"><div><div class="eyebrow">${esc(fmtShort(p.start))} – ${esc(fmtShort(p.end))}</div><h1>${cur?'This month':MON[pdate(p.start).getMonth()]+' '+pdate(p.start).getFullYear()}</h1></div><div class="row"><button class="btn ghost sm" data-act="mPrev" aria-label="Previous month">‹</button><button class="btn ghost sm" data-act="mNext" aria-label="Next month" ${cur?'disabled style="opacity:.4"':''}>›</button></div></header>`;
-  // savings card
-  const saved=state.moved[p.start]?st.save:0;
-  const months=Object.keys(state.moved).length,totalSaved=months*st.save;
-  h+=`<div class="card"><h3>Saved</h3><div class="row between"><div><div class="big num" style="font-size:44px;color:var(--green)">${egp(saved)}</div><p class="sub">${saved?'Moved to savings this month.':'Not moved yet this month.'}</p></div><div style="text-align:right"><div style="font:700 26px/1 var(--display)" class="num">${egp(totalSaved)}</div><p class="sub">Total since you started</p></div></div></div>`;
+  // savings card: what was kept = salary minus what the balance dropped
+  const spm=spentIn(p),kept=st.salary-spm.amt;
+  let tot=0,cnt=0;{let q=periodOf(addDays(periodOf(t).start,-1));for(let i=0;i<24;i++){if(q.start<st.saveFrom&&q.start<'2026-12-01')break;tot+=st.salary-spentIn(q).amt;cnt++;q=periodOf(addDays(q.start,-1))}}
+  h+=`<div class="card"><h3>${cur?'Kept so far':'Kept this month'}</h3><div class="row between"><div><div class="big num" style="font-size:44px;color:${kept>=st.save?'var(--green)':'var(--coral)'}">${egp(kept)}</div><p class="sub">${cur?'Salary minus what you spent so far. Goal: keep '+egp(st.save)+' or more by '+esc(fmtShort(p.end))+'.':'Salary minus spending. Goal was '+egp(st.save)+'.'}</p></div>${cnt?`<div style="text-align:right"><div style="font:700 26px/1 var(--display)" class="num">${egp(tot)}</div><p class="sub">Kept in finished months</p></div>`:''}</div><p class="sub" style="font-size:13px">${spm.how==='balance'?'Spending comes from your balance checks, so it includes everything, even what you didn\u2019t log.':'From what you logged. Add a balance check on Home for the full picture.'}</p></div>`;
   // plan vs logged
   const pl=plan(p);
   const sv=p.start>=st.saveFrom?st.save:0;
@@ -405,11 +418,11 @@ function addSheet(pre){
   ${pre.cash?'<p class="sub">Counts as spent now. You do not need to log what you buy with it.</p>':''}
   <div class="row"><button class="btn grow" data-act="saveItem" data-cash="${pre.cash?1:''}">Save</button><button class="btn ghost" data-act="close">Cancel</button></div>`);
 }
-function balanceSheet(){
+function balanceSheet(start){
   const b=lastBalance();
-  openSheet(`<h3>AAIB balance</h3><p class="sub">Open your AAIB app and type the available balance. Nothing else needed.</p>
+  openSheet(`<h3>${start?'Balance after salary':'AAIB balance'}</h3><p class="sub">${start?'Your salary just arrived. Type the available balance now: this month starts from this number.':'Open your AAIB app and type the available balance. Old savings in the account are fine: the app only looks at how much it drops.'}</p>
   <label class="f">Balance now (EGP)<input class="in num" id="bAmt" inputmode="decimal" placeholder="${b?egp(b.amount):'e.g. 24,500'}"></label>
-  <div class="row"><button class="btn grow" data-act="saveBal">Save</button><button class="btn ghost" data-act="close">Cancel</button></div>`);
+  <div class="row"><button class="btn grow" data-act="saveBal" data-start="${start?1:''}">Save</button><button class="btn ghost" data-act="close">Cancel</button></div>`);
 }
 
 /* ---------- actions ---------- */
@@ -422,15 +435,10 @@ document.addEventListener('click',ev=>{
     case 'balance':balanceSheet();break;
     case 'close':closeSheet();break;
     case 'saveBal':{const v=num($('#bAmt').value);if(!(v>=0)){toast('Type the balance as a number');return}
-      const kp=$('#bKeep');
-      if(kp){const k=num(kp.value);if(!(k>=0&&k<=v)){toast('Savings must be between 0 and your balance');return}state.settings.keep=k}
-      else if(!state.settings.keep&&v>plan(periodOf(today())).budget*1.5){
-        const S0=periodOf(today()),need=Math.round(plan(S0).daily*diffDays(S0.next,today())+workdaysBetween(addDays(today(),1),S0.end)*state.settings.commute);
-        const sug=Math.max(0,Math.floor((v-need)/1000)*1000);
-        $('#sheetBody').insertAdjacentHTML('beforeend',`<div class="card" style="box-shadow:none;border-color:var(--amber)" id="keepBox"><p class="sub"><b>That's more than a month of spending.</b> How much of it is savings, not for spending? The app keeps it out of "safe to spend".</p><label class="f">Savings in this account (EGP)<input class="in num" id="bKeep" inputmode="decimal" value="${sug}"></label><p class="sub" style="font-size:13px">Suggested: everything except about ${egp(need)} for the rest of this month. Tap Save again.</p></div>`);
-        $('#bKeep').focus();return}
-      state.balances.push({id:uid(),date:today(),amount:v,t:Date.now()});persist();closeSheet();render();
-      const S=status();toast(S.lvl==='ok'?'On track. Safe per day: '+egp(S.safe):S.lvl==='mid'?'A bit tight. Aim for '+egp(Math.max(0,S.safe))+' a day':'Spending too fast. Slow down this week');break}
+      const isStart=!!b.dataset.start;
+      state.balances.push({id:uid(),date:today(),amount:v,t:Date.now(),start:isStart?1:0});persist();closeSheet();render();
+      const S=status();toast(isStart?'Starting point saved. Spending is tracked from here.':S.lvl==='ok'?'On track. Safe per day: '+egp(S.safe):S.lvl==='mid'?'A bit tight. Aim for '+egp(Math.max(0,S.safe))+' a day':'Spending too fast. Slow down this week');break}
+    case 'startBal':balanceSheet(true);break;
     case 'moved':if(state.moved[p.start])delete state.moved[p.start];else state.moved[p.start]=today();persist();render();if(state.moved[p.start])toast('Saved '+egp(state.settings.save)+'. Nice.');break;
     case 'fam':if(state.famPaid[p.start])delete state.famPaid[p.start];else{state.famPaid[p.start]=today();if(!state.items.some(i=>i.cat==='family'&&i.date>=p.start&&i.date<=p.end&&i.amount===state.settings.family))state.items.push({id:uid(),date:today(),amount:state.settings.family,cat:'family',name:'Family (monthly)',src:'tick'})}persist();render();break;
     case 'off':{const t=today(),i=state.off.indexOf(t);if(i===-1)state.off.push(t);else state.off.splice(i,1);persist();render();break}
