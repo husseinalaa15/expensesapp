@@ -186,7 +186,7 @@ const SEED=[{"id": "s01", "date": "2026-12-02", "amount": 710, "cat": "shopping"
 
 /* ---------- storage ---------- */
 const LSK='expenses.v2', LST='expenses.tab';
-function defaults(){return {v:2,settings:{salary:60000,payday:1,save:30000,family:7000,commute:82,workdays:[0,1,2,3,4],keep:0,big:2000,autoFrom:'2026-12-21'},items:[],balances:[],off:[],moved:{},famPaid:{}}}
+function defaults(){return {v:2,settings:{salary:60000,payday:1,save:30000,family:7000,commute:82,workdays:[0,1,2,3,4],keep:0,big:2000,autoFrom:'2026-12-21',week:{cash:1500,food:1000,delivery:1200,shopping:700}},items:[],balances:[],off:[],moved:{},famPaid:{}}}
 function load(){
   let s=null;try{s=JSON.parse(localStorage.getItem(LSK)||'null')}catch(e){}
   if(!s){
@@ -195,6 +195,9 @@ function load(){
   }
   const d=defaults();
   s.settings=Object.assign(d.settings,s.settings||{});
+  s.settings.week=Object.assign({cash:1500,food:1000,delivery:1200,shopping:700},s.settings.week||{});
+  // one-time fix: remove the three entries that were replaced on 20 Dec
+  if(!s.fix1){const gone={evwagg90o0q:1,dkzvmuu0o0q:1,xls28da0o0q:1};if(Array.isArray(s.items))s.items=s.items.filter(i=>!gone[i.id]);s.fix1=1}
   ['items','balances','off'].forEach(k=>{if(!Array.isArray(s[k]))s[k]=[]});
   ['moved','famPaid'].forEach(k=>{if(!s[k]||typeof s[k]!=='object')s[k]={}});
   if(!s.settings.saveFrom){state=s;const p=periodOf(today());s.settings.saveFrom=diffDays(today(),p.start)>3?p.next:p.start}
@@ -247,13 +250,36 @@ function status(){
   return {p,pl,daysLeft,b,left,safe,lvl,reserveSave,reserveFam,futureCommute,loggedSince,age};
 }
 
+/* ---------- weekly plan (Sun to Sat) ---------- */
+const ENV=[
+  {k:'cash',label:'Cash pocket money',cats:['cash'],tip:'One withdrawal on Sunday. When it is gone, it is gone.'},
+  {k:'food',label:'Food at work',cats:['workfood'],tip:'About 200 a workday.'},
+  {k:'delivery',label:'Delivery & eating out',cats:['delivery','fun'],tip:'One order a week.'},
+  {k:'shopping',label:'Shopping & other',cats:['shopping','other'],tip:'Skip a week to save up for something bigger.'}
+];
+function weekOf(d){const s=addDays(d,-pdate(d).getDay());return {start:s,end:addDays(s,6)}}
+function weekSpend(w){
+  const out={};ENV.forEach(e=>{out[e.k]=state.items.filter(i=>i.date>=w.start&&i.date<=w.end&&e.cats.indexOf(i.cat)!==-1).reduce((a,i)=>a+i.amount,0)});return out;
+}
+function weekCard(){
+  const t=today(),w=weekOf(t),sp=weekSpend(w),plan=state.settings.week;
+  const total=ENV.reduce((a,e)=>a+(+plan[e.k]||0),0),used=ENV.reduce((a,e)=>a+sp[e.k],0);
+  const daysLeft=diffDays(w.end,t)+1;
+  let h=`<div class="card"><div class="row between"><h3>This week</h3><span class="sub num">${esc(fmtShort(w.start))} – ${esc(fmtShort(w.end))} · ${daysLeft} day${daysLeft>1?'s':''} left</span></div>`;
+  h+=ENV.map(e=>{const pl=+plan[e.k]||0,u=sp[e.k],over=u>pl,pct=pl?Math.min(100,u/pl*100):0;
+    return `<div class="bar-row${over?' leak':''}"><div class="row between" style="flex-wrap:nowrap"><span class="lbl">${esc(e.label)}</span><span class="num sub">${egp(u)} of ${egp(pl)}</span></div><div class="bar"><i style="width:${pct}%"></i></div><span class="sub" style="font-size:12.5px">${over?'Over by '+egp(u-pl)+'. Take it from next week, not from savings.':pl-u>0?egp(pl-u)+' left. '+esc(e.tip):esc(e.tip)}</span></div>`}).join('');
+  const left=total-used;
+  h+=`<p class="sub"><b>${left>=0?egp(left)+' left of '+egp(total)+' this week.':'Over the week by '+egp(-left)+'.'}</b> ${left>0?'Whatever is left on Saturday goes straight to savings.':''} Paste your AAIB SMS to Claude on Saturday night to update this.</p></div>`;
+  return h;
+}
+
 /* ---------- quick buttons learned from history ---------- */
 function quick(){
   const since=addDays(today(),-75),m={};
   state.items.filter(i=>i.date>=since&&i.cat!=='family'&&i.cat!=='cash'&&i.amount<2000&&i.name).forEach(i=>{
     const k=i.name.toLowerCase()+'|'+i.cat;if(!m[k])m[k]={name:i.name,cat:i.cat,n:0,last:i.amount,ld:i.date};m[k].n++;if(i.date>=m[k].ld){m[k].last=i.amount;m[k].ld=i.date}
   });
-  let list=Object.values(m).filter(x=>!/^work day/i.test(x.name)&&x.n>=2).sort((a,b)=>b.n-a.n);
+  let list=Object.values(m).filter(x=>!/^work day|instapay|not in your sms|atm/i.test(x.name)&&x.n>=2).sort((a,b)=>b.n-a.n);
   const base=[{name:'Food at work',cat:'workfood',last:200},{name:'Uber',cat:'commute',last:90},{name:'Delivery',cat:'delivery',last:1200},{name:'Vodafone bundle',cat:'bills',last:350}];
   base.forEach(b=>{if(!list.some(x=>x.name.toLowerCase()===b.name.toLowerCase()))list.push(b)});
   return list.slice(0,6);
@@ -290,6 +316,7 @@ function vHome(){
       <div class="task"><div class="what"><b>Family ${egp(st.family)}</b><span>${state.famPaid[p.start]?'Done '+fmtShort(state.famPaid[p.start])+'.':'Your monthly transfer. Tick it when it is sent.'}</span></div><button class="tick ${state.famPaid[p.start]?'on':''}" data-act="fam" aria-pressed="${!!state.famPaid[p.start]}" aria-label="Family paid">✓</button></div>
     </div></div>`;
   }
+  h+=weekCard();
   // today
   const isWd=isWorkday(t),off=state.off.indexOf(t)!==-1;
   const todays=state.items.filter(i=>i.date===t);
@@ -354,7 +381,7 @@ function vSettings(){
   const st=state.settings;
   const f=(id,l,v,hint)=>`<label class="f grow">${l}<input class="in num" id="${id}" inputmode="numeric" value="${v}">${hint?`<span style="font-weight:400">${hint}</span>`:''}</label>`;
   let h=header('Your numbers','Settings');
-  h+=`<div class="card"><h3>Money</h3><div class="row">${f('sSal','Salary (EGP)',st.salary)}${f('sPay','Payday (day of month)',st.payday)}</div><div class="row">${f('sSave','Save each month',st.save)}${f('sFam','Family each month',st.family)}</div><div class="row">${f('sCom','Commute per work day',st.commute,'9 + 21 + 11, both ways')}${f('sBig','Big purchase from',st.big)}</div>${f('sKeep','Savings you keep in the spending account',st.keep,'Only if your savings sit in the same account you spend from. Leave 0 if they are separate.')}<button class="btn" data-act="saveSet">Save</button></div>`;
+  h+=`<div class="card"><h3>Money</h3><div class="row">${f('sSal','Salary (EGP)',st.salary)}${f('sPay','Payday (day of month)',st.payday)}</div><div class="row">${f('sSave','Save each month',st.save)}${f('sFam','Family each month',st.family)}</div><div class="row">${f('sCom','Commute per work day',st.commute,'9 + 21 + 11, both ways')}${f('sBig','Big purchase from',st.big)}</div>${f('sKeep','Savings you keep in the spending account',st.keep,'Only if your savings sit in the same account you spend from. Leave 0 if they are separate.')}<h3 style="margin-top:6px">Each week (Sun to Sat)</h3><div class="row">${f('wCash','Cash pocket money',st.week.cash)}${f('wFood','Food at work',st.week.food)}</div><div class="row">${f('wDel','Delivery & eating out',st.week.delivery)}${f('wShop','Shopping & other',st.week.shopping)}</div><button class="btn" data-act="saveSet">Save</button></div>`;
   h+=`<div class="card"><h3>How this works</h3><ol class="steps"><li><b>Payday:</b> move ${egp(st.save)} to savings and send family ${egp(st.family)}. Tick both on Home.</li><li><b>Every Thursday night:</b> type your AAIB balance. You get a reminder.</li><li><b>Home shows</b> what is safe to spend per day until next payday. Stay under it and the savings are safe.</li><li><b>Optional:</b> tap the quick buttons to see where money goes, and tap Withdraw cash when you take pocket money.</li><li><b>Once a month (optional):</b> send Claude your AAIB statement and paste the code it gives you below.</li></ol></div>`;
   h+=`<div class="card"><h3>Import from Claude</h3><p class="sub" style="margin-top:-6px">Paste the code Claude sends you after reading your statement.</p><textarea class="in" id="imp" placeholder="Paste here"></textarea><button class="btn ghost" data-act="import">Import</button></div>`;
   h+=`<div class="card"><h3>Backup</h3><p class="sub" style="margin-top:-6px">Your data lives on this phone. Copy a backup now and then and keep it in Notes, or send it to Claude for a review.</p><textarea class="in" id="bk" placeholder="Paste a backup here to restore it"></textarea><div class="row"><button class="btn ghost grow" data-act="copy">Copy backup</button><button class="btn ghost grow" data-act="restore">Restore</button></div></div>`;
@@ -391,6 +418,13 @@ document.addEventListener('click',ev=>{
     case 'balance':balanceSheet();break;
     case 'close':closeSheet();break;
     case 'saveBal':{const v=num($('#bAmt').value);if(!(v>=0)){toast('Type the balance as a number');return}
+      const kp=$('#bKeep');
+      if(kp){const k=num(kp.value);if(!(k>=0&&k<=v)){toast('Savings must be between 0 and your balance');return}state.settings.keep=k}
+      else if(!state.settings.keep&&v>plan(periodOf(today())).budget*1.5){
+        const S0=periodOf(today()),need=Math.round(plan(S0).daily*diffDays(S0.next,today())+workdaysBetween(addDays(today(),1),S0.end)*state.settings.commute);
+        const sug=Math.max(0,Math.floor((v-need)/1000)*1000);
+        $('#sheetBody').insertAdjacentHTML('beforeend',`<div class="card" style="box-shadow:none;border-color:var(--amber)" id="keepBox"><p class="sub"><b>That's more than a month of spending.</b> How much of it is savings, not for spending? The app keeps it out of "safe to spend".</p><label class="f">Savings in this account (EGP)<input class="in num" id="bKeep" inputmode="decimal" value="${sug}"></label><p class="sub" style="font-size:13px">Suggested: everything except about ${egp(need)} for the rest of this month. Tap Save again.</p></div>`);
+        $('#bKeep').focus();return}
       state.balances.push({id:uid(),date:today(),amount:v,t:Date.now()});persist();closeSheet();render();
       const S=status();toast(S.lvl==='ok'?'On track. Safe per day: '+egp(S.safe):S.lvl==='mid'?'A bit tight. Aim for '+egp(Math.max(0,S.safe))+' a day':'Spending too fast. Slow down this week');break}
     case 'moved':if(state.moved[p.start])delete state.moved[p.start];else state.moved[p.start]=today();persist();render();if(state.moved[p.start])toast('Saved '+egp(state.settings.save)+'. Nice.');break;
@@ -409,7 +443,9 @@ document.addEventListener('click',ev=>{
     case 'saveSet':{const st=state.settings,g=id=>num($(id).value);
       const v={salary:g('#sSal'),payday:g('#sPay'),save:g('#sSave'),family:g('#sFam'),commute:g('#sCom'),big:g('#sBig'),keep:g('#sKeep')||0};
       if(!(v.salary>0)||!(v.payday>=1&&v.payday<=31)||!(v.save>=0)||!(v.family>=0)||!(v.commute>=0)||!(v.big>0)){toast('Check the numbers: payday is 1 to 31');return}
-      Object.assign(st,v);persist();render();toast('Saved');break}
+      const wk={cash:g('#wCash'),food:g('#wFood'),delivery:g('#wDel'),shopping:g('#wShop')};
+      if(Object.values(wk).some(x=>!(x>=0))){toast('Weekly amounts need to be numbers');return}
+      Object.assign(st,v);st.week=wk;persist();render();toast('Saved');break}
     case 'import':{let d;try{d=JSON.parse($('#imp').value)}catch(e){toast('That code does not look right. Paste all of it');return}
       const arr=Array.isArray(d)?d:d&&d.items;if(!Array.isArray(arr)){toast('That code does not look right. Paste all of it');return}
       const have=new Set(state.items.map(i=>i.date+'|'+i.amount+'|'+(i.name||'').toLowerCase()));let n=0;
