@@ -296,6 +296,10 @@ function render(){
 function vHome(){
   const t=today(),S=status(),st=state.settings,p=S.p;
   let h=header(fmtDate(t)+' · payday '+fmtShort(p.next),'Expenses');
+  // spent so far (always visible)
+  const mItems=itemsIn(p,t),mSpent=mItems.reduce((a,i)=>a+i.amount,0);
+  const wk=weekOf(t),wSpent=state.items.filter(i=>i.date>=wk.start&&i.date<=wk.end).reduce((a,i)=>a+i.amount,0)+autoCommute(wk.start,t).reduce((a,i)=>a+i.amount,0);
+  h+=`<button class="card" data-tab="month" style="text-align:left;cursor:pointer"><div class="row between"><h3>Spent so far</h3><span class="sub">See where it went ›</span></div><div class="row" style="gap:24px"><div><div style="font:700 34px/1 var(--display)" class="num">${egp(mSpent)}</div><span class="sub">This month (since ${esc(fmtShort(p.start))})</span></div><div><div style="font:700 34px/1 var(--display)" class="num">${egp(wSpent)}</div><span class="sub">This week (since ${esc(fmtShort(wk.start))})</span></div></div></button>`;
   // hero
   if(S.none){
     h+=`<div class="card hero"><div class="eyebrow">Start here</div><p style="font:700 28px/1.1 var(--display)">What's in your AAIB account right now?</p><p class="note">One number, from your bank app. The app works out the rest. Do it again every Thursday night.</p><button class="btn light" data-act="balance">Enter balance</button></div>`;
